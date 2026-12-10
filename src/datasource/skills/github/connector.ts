@@ -52,6 +52,8 @@ export class GitHubConnector implements DatasourceConnector {
 				warnings.push(`repository entry ${repos.indexOf(repo) + 1} is not owner/repo`);
 				continue;
 			}
+			const commented = new Map<number, number>();
+			let pendingComments = 0;
 			for (let page = 1; page <= maxPages && documents.length < maxDocuments; page += 1) {
 				const url = `${baseUrl}/repos/${owner}/${name}/issues?state=all&per_page=100&page=${page}`;
 				const result = await httpJson(url, request);
@@ -76,6 +78,11 @@ export class GitHubConnector implements DatasourceConnector {
 					const labels = asArray(item.labels)
 						.map((label) => asString(asRecord(label)?.name))
 						.filter((label): label is string => label !== undefined);
+					const commentCount = asNumber(item.comments) ?? 0;
+					if (commentCount > 0) {
+						commented.set(number, documents.length);
+						pendingComments += commentCount;
+					}
 					documents.push({
 						docId: `${owner}-${name}-${number}`,
 						hierarchy: [owner, name, isPull ? "pulls" : "issues"],
@@ -91,6 +98,33 @@ export class GitHubConnector implements DatasourceConnector {
 					});
 				}
 				if (items.length < 100) break;
+			}
+			const threads = new Map<number, string[]>();
+			for (let page = 1; page <= maxPages && pendingComments > 0; page += 1) {
+				const url = `${baseUrl}/repos/${owner}/${name}/issues/comments?sort=created&direction=desc&per_page=100&page=${page}`;
+				const result = await httpJson(url, request);
+				if (!result.ok) {
+					warnings.push(`repo ${owner}-${name} comments fetch failed: ${result.message}`);
+					break;
+				}
+				const items = asArray(result.json);
+				for (const raw of items) {
+					const item = asRecord(raw);
+					const number = Number(asString(item?.issue_url)?.split("/").pop());
+					const body = asString(item?.body)?.trim() ?? "";
+					if (!commented.has(number)) continue;
+					pendingComments -= 1;
+					if (body.length === 0) continue;
+					const author = asString(asRecord(item?.user)?.login) ?? "unknown";
+					threads.set(number, [`${author}: ${body}`, ...(threads.get(number) ?? [])]);
+				}
+				if (items.length < 100) break;
+			}
+			for (const [number, comments] of threads) {
+				const index = commented.get(number);
+				const document = index === undefined ? undefined : documents[index];
+				if (index === undefined || document === undefined) continue;
+				documents[index] = { ...document, content: [document.content, ...comments].join("\n\n") };
 			}
 		}
 

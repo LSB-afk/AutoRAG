@@ -1,11 +1,11 @@
 ---
 title: "GitHub"
-description: "Index GitHub issues and pull requests for configured repositories through the REST API and search them from AutoRAG."
+description: "Index GitHub issues and pull requests, with their comments, for configured repositories through the REST API and search them from AutoRAG."
 ---
 
 # GitHub
 
-The `github` datasource fetches issues and pull requests for a trusted list of `owner/repo` targets and indexes them for lexical search. Use it to answer questions about bug reports, feature requests, and review discussion in the repositories you configure.
+The `github` datasource fetches issues and pull requests, together with their comments, for a trusted list of `owner/repo` targets and indexes them for lexical search. Use it to answer questions about bug reports, feature requests, and review discussion in the repositories you configure.
 
 ## Prerequisites
 
@@ -38,7 +38,7 @@ Add a `datasources` entry to `~/.autorag/config.json`:
 | `repos` | none (required) | `owner/repo` targets to index. |
 | `tokenEnv` | `GITHUB_TOKEN` | Name of the environment variable holding the token. |
 | `token` | unset | Literal token; an explicit `token` wins over `tokenEnv`. For tests only. |
-| `maxPages` | `10` | Issue pages per repository (100 items each). |
+| `maxPages` | `10` | Issue pages per repository (100 items each). The same cap applies to comment pages. |
 | `maxDocuments` | `500` | Cap on documents indexed across all repositories. |
 | `timeoutMs` | HTTP default | Per-request timeout. |
 | `baseUrl` | `https://api.github.com` | REST base; override only to point at a mock server. |
@@ -65,7 +65,8 @@ autorag refresh --method datasources
 ## What is indexed
 
 - One document per issue and pull request, open and closed, from `/repos/<owner>/<repo>/issues?state=all`. That endpoint also returns pull requests, so the result metadata distinguishes them.
-- Document title is `#<number> <title>`; content is the title plus the body.
+- Document title is `#<number> <title>`; content is the title, the body, and then each comment as `<author>: <text>`, oldest first.
+- Comments come from `/repos/<owner>/<repo>/issues/comments`, newest first, and are attached to the issue or pull request they belong to, so they add no documents. The request is skipped when no fetched item has comments and stops once every expected comment is collected. A repository with more than `maxPages` × 100 comments keeps the newest ones; raise `maxPages` to reach older discussion. Pull request review comments on individual diff lines are not included.
 - Metadata carries `state`, `number`, `kind` (`issue` or `pull`), and `labels`.
 - The document's time is GitHub's `updated_at`; it drives `since`/`until` windows.
 - Chunk identity is the opaque source `/github/<instance>/chunks/<chunk-id>`, where the chunk id is the sanitized `<owner>-<repo>-<number>`. `describeSources` also lists hierarchy paths such as `/github/<instance>/<owner>/<repo>/issues`.
@@ -86,5 +87,6 @@ autorag refresh --method datasources
 | `github: unauthorized` | `datasource-auth-error` | The token is missing or invalid; the whole fetch fails. |
 | `github: rate limited or forbidden` | `datasource-rate-limited` | HTTP 403/429, including primary rate limits; the whole fetch fails. |
 | One repository failed | warning `datasource-index-failed` | A per-repo 404 or transient error degrades to a warning; other repositories still index. |
+| Comments are missing | warning `datasource-index-failed` | A failed comments request degrades to a warning; the issues and pull requests still index without their comments. |
 | Fetch returned no documents | info `datasource-empty` | The repositories have no issues, or the token cannot see them. |
 | `autorag setup` reports `skipped: credential GITHUB_TOKEN is unavailable` | — | Export the variable named by `connector.tokenEnv`. |
